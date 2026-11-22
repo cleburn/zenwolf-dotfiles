@@ -69,17 +69,11 @@ readonly output="$recording_dir/zenwolf-$(date '+%Y%m%d-%H%M%S').mp4"
 printf '%s\n' "$output" > "$state_file"
 
 declare -a encoder_options=(--codec h264_vaapi)
-if [[ -n "${ZENWOLF_EXTERNAL_OUTPUT:-}" ]]; then
-    # An external-only Game session is rendered by NVIDIA. Capture through a
-    # software frame so NVENC can upload it reliably instead of handing the
-    # encoder an AMD-oriented VA-API/DMA-BUF path.
-    encoder_options=(--codec h264_nvenc --no-dmabuf)
-fi
 readonly -a encoder_options
 
 # Do not pass --device here. wf-recorder 0.6.0 compares device path strings
-# literally. The internal path retains the validated AMD zero-copy DMA-BUF
-# route, while the external path explicitly selects NVIDIA's NVENC encoder.
+# literally. AMD is always the primary compositor renderer, retaining the
+# validated zero-copy VA-API/DMA-BUF route.
 if ! /usr/bin/systemd-run \
     --user \
     --quiet \

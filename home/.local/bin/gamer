@@ -1,3 +1,6 @@
 #!/usr/bin/env bash
 
-exec "$HOME/.local/bin/start-zenwolf-gaming" "$@"
+printf 'Zenwolf now uses a single unified desktop session.\n'
+printf 'Start Hyprland with: hypr\n'
+printf 'Launch Steam directly from Rofi or a terminal; NVIDIA PRIME and Dynamic Boost handle gaming automatically.\n'
+exit 0

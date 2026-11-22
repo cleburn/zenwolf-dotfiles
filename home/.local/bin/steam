@@ -8,24 +8,18 @@ if [[ -r "$hardware_config" ]]; then
     source "$hardware_config"
 fi
 
-readonly gaming_service='zenwolf-nvidia-gaming.service'
 readonly nvidia_vulkan_icd="${ZENWOLF_NVIDIA_VULKAN_ICD:-/usr/share/vulkan/icd.d/nvidia_icd.json}"
 readonly nvidia_shader_cache_size="${ZENWOLF_NVIDIA_SHADER_CACHE_SIZE:-17179869184}"
 
 unset VK_ICD_FILENAMES
 
-if ! /usr/bin/systemctl is-active --quiet "$gaming_service"; then
-    message='Exit Zen, enter Game mode, then launch Steam again.'
+if [[ ! -d /sys/module/nvidia_drm ]]; then
+    message='NVIDIA DRM is not loaded.'
     if command -v notify-send >/dev/null 2>&1 \
         && [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
-        notify-send 'Steam requires Game mode' "$message"
+        notify-send 'Steam: NVIDIA unavailable' "$message"
     fi
-    printf 'ERROR: NVIDIA gaming mode is not active.\n%s\n' "$message" >&2
-    exit 1
-fi
-
-if [[ ! -d /sys/module/nvidia_drm ]]; then
-    printf 'ERROR: NVIDIA gaming mode is active but nvidia_drm is not loaded.\n' >&2
+    printf 'ERROR: %s\n' "$message" >&2
     exit 1
 fi
 if [[ ! -r "$nvidia_vulkan_icd" ]]; then
@@ -35,8 +29,8 @@ if [[ ! -r "$nvidia_vulkan_icd" ]]; then
 fi
 
 # Keep the Steam client, shader caches, Proton, and games on one durable GPU
-# identity. The larger persistent driver cache reduces unnecessary pruning
-# while Steam's global Fossilize pre-cache remains disabled.
+# identity via PRIME Render Offload. The larger persistent driver cache reduces
+# unnecessary pruning while Steam's global Fossilize pre-cache remains disabled.
 export VK_DRIVER_FILES="$nvidia_vulkan_icd"
 unset __EGL_VENDOR_LIBRARY_FILENAMES
 export __GLX_VENDOR_LIBRARY_NAME='nvidia'

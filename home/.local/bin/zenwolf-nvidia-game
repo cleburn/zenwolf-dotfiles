@@ -8,7 +8,6 @@ if [[ -r "$hardware_config" ]]; then
     source "$hardware_config"
 fi
 
-readonly gaming_service='zenwolf-nvidia-gaming.service'
 readonly host_nvidia_manifest="${ZENWOLF_NVIDIA_VULKAN_ICD:-/usr/share/vulkan/icd.d/nvidia_icd.json}"
 
 if (( $# == 0 )); then
@@ -16,14 +15,8 @@ if (( $# == 0 )); then
     exit 2
 fi
 
-if ! systemctl is-active --quiet "$gaming_service"; then
-    printf 'ERROR: NVIDIA gaming mode is not active.\n' >&2
-    printf 'Exit Hyprland, start the gaming desktop with gamer, then try again.\n' >&2
-    exit 1
-fi
-
 if [[ ! -d /sys/module/nvidia_drm ]]; then
-    printf 'ERROR: nvidia_drm is not loaded. Refusing a degraded presentation path.\n' >&2
+    printf 'ERROR: nvidia_drm is not loaded.\n' >&2
     exit 1
 fi
 
@@ -39,8 +32,6 @@ if [[ -n "$manifest_source" ]]; then
     done
 fi
 
-# Steam itself is deliberately scoped to Radeon. When no NVIDIA manifest was
-# inherited from a runtime, replace that parent scope with the host manifest.
 if (( ${#nvidia_manifests[@]} == 0 )) && [[ -r "$host_nvidia_manifest" ]]; then
     nvidia_manifests+=("$host_nvidia_manifest")
 fi

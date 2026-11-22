@@ -19,7 +19,7 @@ mainbox {
     children: [ listview ];
 }
 listview {
-    lines: 6;
+    lines: 5;
     border: 0;
     spacing: 5px;
 }
@@ -47,7 +47,6 @@ confirm() {
 choice=$(printf '%s\n' \
     'Lock' \
     'Suspend' \
-    'Switch desktop' \
     'Exit desktop' \
     'Reboot' \
     'Power off' \
@@ -59,9 +58,6 @@ case "$choice" in
         ;;
     Suspend)
         systemctl suspend
-        ;;
-    'Switch desktop')
-        exec "$HOME/.local/bin/zenwolf-session" menu
         ;;
     'Exit desktop')
         confirm 'Exit desktop?' && exec "$HOME/.local/bin/zenwolf-exit-desktop"

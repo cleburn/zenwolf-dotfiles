@@ -36,6 +36,7 @@ PAIR_TIMEOUT_SECONDS = 90
 CHECK_INTERVAL_SECONDS = 0.2
 
 APPLE_COMPANY_ID = 0x004C
+AUDIO_SINK_UUID = "0000110b-0000-1000-8000-00805f9b34fb"
 LOGGER = logging.getLogger("zenwolf.bluetooth")
 LOGGER.addHandler(logging.NullHandler())
 
@@ -339,6 +340,7 @@ class Device:
     icon: str | None = None
     rssi: int | None = None
     manufacturer_ids: tuple[int, ...] = ()
+    uuids: tuple[str, ...] = ()
 
 
 def load_managed_objects(busctl: str) -> dict:
@@ -515,6 +517,11 @@ def read_devices(objects: dict, adapter_path: str) -> list[Device]:
                 icon=optional_text_property(properties, "Icon"),
                 rssi=optional_integer_property(properties, "RSSI"),
                 manufacturer_ids=manufacturer_ids(properties),
+                uuids=tuple(
+                    value.lower()
+                    for value in (optional_property(properties, "UUIDs") or [])
+                    if isinstance(value, str)
+                ),
             )
         )
 
@@ -699,11 +706,40 @@ def setup_device(
                 current = wait_for_device_property(busctl, current.address, "trusted", True)
                 print(f"Trusted {current.alias}.")
 
-            if not current.connected:
+            audio = supports_audio_output(current)
+            pactl = shutil.which("pactl") if audio else None
+            if audio and pactl is None:
+                raise BluetoothError("pactl is required to finish Bluetooth audio setup.")
+            # Pair() can leave the underlying link connected while no usable
+            # audio profile exists. For speakers, confirm an A2DP sink instead
+            # of treating Connected=yes as a completed playback connection.
+            if not current.connected or (audio and find_audio_sink(pactl, current) is None):
                 phase = "connection"
                 print(f"Connecting {current.alias}…", flush=True)
-                session.command(f"connect {current.address}", "Connection successful")
-                current = wait_for_device_property(busctl, current.address, "connected", True)
+                profile = f" {AUDIO_SINK_UUID}" if audio else ""
+                try:
+                    session.command(f"connect {current.address}{profile}", "Connection successful")
+                    current = wait_for_device_property(busctl, current.address, "connected", True)
+                except BluetoothError as connect_error:
+                    # A device that auto-reconnects at the same moment (e.g. a
+                    # speaker powering on) can cause BlueZ to reply with a
+                    # transient connect error even while the concurrent link
+                    # succeeds seconds later. Verify actual state before failing.
+                    try:
+                        current = wait_for_device_property(
+                            busctl, current.address, "connected", True
+                        )
+                        LOGGER.info(
+                            "Concurrent connection completed for %s after: %s",
+                            current.address,
+                            connect_error,
+                        )
+                    except BluetoothError:
+                        raise connect_error from None
+
+            if audio:
+                phase = "audio output"
+                use_audio_output(pactl, current)
 
             # Check the complete result together; a successful Pair reply alone
             # does not establish trust or guarantee an active connection.
@@ -736,11 +772,93 @@ def connect_device(
     bluetoothctl: str,
     device: Device,
 ) -> None:
-    run_bluetooth_command(bluetoothctl, ["connect", device.address])
-    current = wait_for_device_property(
-        busctl, device.address, "connected", True
-    )
-    print(f"Connected {current.alias}.")
+    setup_device(busctl, bluetoothctl, device)
+
+
+def supports_audio_output(device: Device) -> bool:
+    return AUDIO_SINK_UUID in device.uuids
+
+
+def audio_command(pactl: str, *arguments: str) -> str:
+    try:
+        completed = subprocess.run(
+            [pactl, *arguments], capture_output=True, text=True,
+            timeout=COMMAND_TIMEOUT_SECONDS, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BluetoothError(f"Audio server did not answer: {error}") from error
+    if completed.returncode:
+        raise BluetoothError(completed.stderr.strip() or "Audio server command failed.")
+    return completed.stdout
+
+
+def audio_objects(pactl: str, kind: str) -> list[dict]:
+    try:
+        objects = json.loads(audio_command(pactl, "-f", "json", "list", kind))
+    except json.JSONDecodeError as error:
+        raise BluetoothError("Audio server returned invalid JSON.") from error
+    if not isinstance(objects, list) or any(not isinstance(obj, dict) for obj in objects):
+        raise BluetoothError("Audio server returned an unexpected object list.")
+    return objects
+
+
+def find_audio_sink(pactl: str, device: Device) -> dict | None:
+    address = device.address.upper()
+    prefix = "bluez_output." + address.replace(":", "_") + "."
+    for sink in audio_objects(pactl, "sinks"):
+        props = sink.get("properties") or {}
+        matches = (
+            str(props.get("api.bluez5.address", "")).upper() == address
+            or str(sink.get("name", "")).upper().startswith(prefix.upper())
+        )
+        if matches and props.get("api.bluez5.profile") == "a2dp-sink":
+            return sink
+    return None
+
+
+def use_audio_output(pactl: str, device: Device) -> None:
+    deadline = time.monotonic() + ACTION_TIMEOUT_SECONDS
+    sink = find_audio_sink(pactl, device)
+    while sink is None and time.monotonic() < deadline:
+        time.sleep(CHECK_INTERVAL_SECONDS)
+        sink = find_audio_sink(pactl, device)
+    if sink is None:
+        raise BluetoothError(
+            "Bluetooth paired, but the stereo playback output did not become ready. "
+            "Keep the speaker nearby, disconnect other sources, and retry Connect."
+        )
+    # An explicit Bluetooth audio action also updates the output picker's
+    # manual choice, so its event policy does not undo the user's selection.
+    selector = shutil.which("zenwolf-audio")
+    if selector:
+        try:
+            result = subprocess.run(
+                [selector, "select", sink["name"]], capture_output=True,
+                text=True, timeout=ACTION_TIMEOUT_SECONDS,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise BluetoothError(f"Could not select audio output: {error}") from error
+        if result.returncode:
+            raise BluetoothError(result.stderr.strip() or "Could not select audio output.")
+        print(f"Audio output: {device.alias} (stereo).", flush=True)
+        LOGGER.info("Audio output selected: %s (%s)", device.alias, device.address)
+        return
+    audio_command(pactl, "set-default-sink", sink["name"])
+    # Selecting the default handles future games/music. Move streams that are
+    # already playing as well, so changing speakers takes effect immediately.
+    for stream in audio_objects(pactl, "sink-inputs"):
+        if stream.get("sink") == sink["index"]:
+            continue
+        try:
+            audio_command(pactl, "move-sink-input", str(stream["index"]), sink["name"])
+        except BluetoothError:
+            # A stream can end between enumeration and moving it.
+            if any(obj["index"] == stream["index"] for obj in audio_objects(pactl, "sink-inputs")):
+                raise
+    if audio_command(pactl, "get-default-sink").strip() != sink["name"]:
+        raise BluetoothError("The selected speaker did not become the default audio output.")
+    print(f"Audio output: {device.alias} (stereo).", flush=True)
+    LOGGER.info("Audio output selected: %s (%s)", device.alias, device.address)
 
 
 def disconnect_device(
@@ -866,6 +984,8 @@ def show_device(device: Device) -> None:
         print(f"Addr type: {device.address_type}")
     if device.icon is not None:
         print(f"Category:  {device.icon}")
+    if supports_audio_output(device):
+        print("Audio:     Stereo playback (A2DP)")
     if APPLE_COMPANY_ID in device.manufacturer_ids:
         print("Maker:     Apple (advertised company ID)")
     if device.rssi is not None:
@@ -911,13 +1031,17 @@ def manage_device(
         if not adapter.powered:
             print("  Bluetooth is powered off.")
         elif not device.paired:
-            print("  [P] Pair, trust, and connect")
+            suffix = ", and use for audio" if supports_audio_output(device) else ""
+            print(f"  [P] Pair, trust, connect{suffix}")
         else:
             if not device.trusted:
                 print("  [T] Trust and connect")
             elif not device.connected:
-                print("  [C] Connect")
+                suffix = " and use for audio" if supports_audio_output(device) else ""
+                print(f"  [C] Connect{suffix}")
             if device.connected:
+                if supports_audio_output(device):
+                    print("  [U] Use for audio")
                 print("  [D] Disconnect")
                 print("  Disconnect before removal.")
             else:
@@ -946,6 +1070,8 @@ def manage_device(
                 and not device.connected
             ):
                 connect_device(busctl, bluetoothctl, device)
+            elif action == "u" and adapter.powered and device.connected and supports_audio_output(device):
+                setup_device(busctl, bluetoothctl, device)
             elif action == "d" and adapter.powered and device.connected:
                 disconnect_device(busctl, bluetoothctl, device)
             elif (
@@ -972,7 +1098,7 @@ def manage_device(
                 continue
         except BluetoothError as error:
             print(f"ERROR: {error}", file=sys.stderr)
-            if action in ("p", "t", "c"):
+            if action in ("p", "t", "c", "u"):
                 print(
                     "HINT: Wake the device or press its connect/pair "
                     "button, then retry. The stored pairing was not removed."

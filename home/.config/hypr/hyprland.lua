@@ -262,11 +262,6 @@ hl.bind(
     hl.dsp.exec_cmd("zenwolf-power"),
     { description = "Open the confirmed Zenwolf power surface" }
 )
-hl.bind(
-    "SUPER + SHIFT + BackSpace",
-    hl.dsp.exec_cmd("zenwolf-session menu"),
-    { description = "Open the Zen or Game session switcher" }
-)
 hl.bind("SUPER + B", hl.dsp.exec_cmd("zenwolf-waybar toggle"), { description = "Show, hide, or recover Waybar" })
 hl.bind("SUPER + W", hl.dsp.exec_cmd("zenwolf-theme toggle"), { description = "Cycle the coordinated Zenwolf theme" })
 hl.bind("SUPER + SHIFT + W", function()
